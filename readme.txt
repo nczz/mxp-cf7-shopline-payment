@@ -2,9 +2,9 @@
 Contributors: mxp
 Tags: contact form 7, payment, shopline, taiwan, credit card, line pay
 Requires at least: 6.4
-Tested up to: 7.0
+Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.1.5
+Stable tag: 1.2.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -56,6 +56,19 @@ MXP CF7 Shopline Payment 是台灣唯一的 CF7 在地金流外掛，支援：
 可以，在付款 Tab 中勾選需要的分期期數即可。
 
 == Changelog ==
+
+= 1.2.0 =
+* 相容 Contact Form 7 6.2 新後台選單，恢復設定與訂單入口
+* 訂單後台限管理員唯讀存取，避免其他角色查看付款個資或刪除訂單
+* 新增付款、重試、退款、Webhook 與寄信流程的並行鎖，避免重複交易
+* 先建立本機訂單再建立金流 Session，外部請求失敗時保留可追查狀態
+* 修正 PENDING 被誤判失敗及前端過早提供重試按鈕的問題
+* 新增 REFUND_PENDING 與 PARTIALLY_REFUNDED 狀態，依 Webhook 確認累積退款
+* Webhook 暫時找不到訂單時回傳可重試錯誤，不再永久丟失事件
+* 沙盒與正式環境金鑰分開顯示及保存
+* 訂單編號改由資料庫 post ID 產生，修正並發重號
+* 修正訂單搜尋 SQL 範圍並改為分批串流匯出 CSV
+* 清理排程改由啟用或版本升級時建立
 
 = 1.1.5 =
 * 金額選填模式：未填金額時顯示一般「傳送」按鈕，填入金額後動態切換為「前往付款」

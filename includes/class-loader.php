@@ -27,14 +27,11 @@ final class MXP_SLP_Loader {
 		}
 
 		$this->maybe_migrate_settings();
+		$this->maybe_upgrade();
 		$this->load_textdomain();
 		$this->load_includes();
 
-		// Cron 清理過期訂單
 		add_action( 'mxp_slp_cleanup_events', [ $this, 'cleanup_expired_orders' ] );
-		if ( ! wp_next_scheduled( 'mxp_slp_cleanup_events' ) ) {
-			wp_schedule_event( time(), 'hourly', 'mxp_slp_cleanup_events' );
-		}
 
 		if ( is_admin() ) {
 			$this->load_admin();
@@ -93,6 +90,19 @@ final class MXP_SLP_Loader {
 		}
 	}
 
+	private function maybe_upgrade(): void {
+		$installed_version = (string) get_option( 'mxp_slp_version', '' );
+		if ( MXP_SLP_VERSION === $installed_version ) {
+			return;
+		}
+
+		if ( ! wp_next_scheduled( 'mxp_slp_cleanup_events' ) ) {
+			wp_schedule_event( time(), 'hourly', 'mxp_slp_cleanup_events' );
+		}
+
+		update_option( 'mxp_slp_version', MXP_SLP_VERSION );
+	}
+
 	private function load_textdomain(): void {
 		load_plugin_textdomain(
 			'mxp-cf7-slp',
@@ -134,72 +144,13 @@ final class MXP_SLP_Loader {
 
 		register_rest_route( 'mxp-cf7-slp/v1', '/admin/refund', [
 			'methods'             => 'POST',
-			'callback'            => function( $request ) {
-				$order_id = absint( $request->get_param( 'order_id' ) );
-				$amount   = absint( $request->get_param( 'amount' ) );
-				$reason   = sanitize_text_field( $request->get_param( 'reason' ) ?: '' );
-
-				if ( ! $order_id || ! $amount ) {
-					return new \WP_REST_Response( [ 'success' => false, 'message' => '參數錯誤' ], 400 );
-				}
-
-				$trade_id = get_post_meta( $order_id, '_slp_trade_order_id', true );
-				if ( ! $trade_id ) {
-					return new \WP_REST_Response( [ 'success' => false, 'message' => '無付款交易 ID' ], 400 );
-				}
-
-				$status = get_post_meta( $order_id, '_slp_status', true );
-				if ( 'SUCCEEDED' !== $status ) {
-					return new \WP_REST_Response( [ 'success' => false, 'message' => '只有付款成功的訂單可以退款' ], 400 );
-				}
-
-				$order_amount = (int) get_post_meta( $order_id, '_slp_amount', true );
-				if ( $amount > $order_amount ) {
-					return new \WP_REST_Response( [ 'success' => false, 'message' => '退款金額不可超過訂單金額' ], 400 );
-				}
-
-				$api = MXP_SLP_API::get_instance();
-				$result = $api->create_refund( $trade_id, $amount * 100, $reason );
-
-				if ( $result ) {
-					update_post_meta( $order_id, '_slp_status', 'REFUNDED' );
-					update_post_meta( $order_id, '_slp_refunded_amount', $amount );
-					update_post_meta( $order_id, '_slp_refunded_at', time() );
-					return new \WP_REST_Response( [ 'success' => true ] );
-				}
-
-				return new \WP_REST_Response( [ 'success' => false, 'message' => '退款失敗' ], 500 );
-			},
+			'callback'            => [ $this, 'handle_refund' ],
 			'permission_callback' => fn() => current_user_can( 'manage_options' ),
 		] );
 
 		register_rest_route( 'mxp-cf7-slp/v1', '/admin/export-csv', [
 			'methods'             => 'GET',
-			'callback'            => function() {
-				$orders = get_posts( [ 'post_type' => 'slp_order', 'numberposts' => -1, 'orderby' => 'date', 'order' => 'DESC' ] );
-				header( 'Content-Type: text/csv; charset=UTF-8' );
-				header( 'Content-Disposition: attachment; filename="slp-orders-' . gmdate( 'Y-m-d' ) . '.csv"' );
-				$out = fopen( 'php://output', 'w' );
-				if ( false === $out ) {
-					return new \WP_REST_Response( [ 'success' => false, 'message' => '無法建立 CSV 輸出' ], 500 );
-				}
-				fprintf( $out, chr(0xEF) . chr(0xBB) . chr(0xBF) );
-				fputcsv( $out, [ '訂單', '金額', '狀態', '付款方式', 'Email', '日期' ] );
-				foreach ( $orders as $o ) {
-					$posted = get_post_meta( $o->ID, '_slp_posted_data', true );
-					$email = is_array( $posted ) ? ( MXP_SLP_Request_Builder::auto_detect_mapping( 0, $posted )['email'] ?? '' ) : '';
-					fputcsv( $out, [
-						$o->post_title,
-						get_post_meta( $o->ID, '_slp_amount', true ),
-						get_post_meta( $o->ID, '_slp_status', true ),
-						get_post_meta( $o->ID, '_slp_payment_method', true ),
-						$email,
-						get_the_date( 'Y-m-d H:i', $o ),
-					] );
-				}
-				fclose( $out );
-				exit;
-			},
+			'callback'            => [ $this, 'export_csv' ],
 			'permission_callback' => fn() => current_user_can( 'manage_options' ),
 		] );
 
@@ -214,8 +165,6 @@ final class MXP_SLP_Loader {
 				if ( ! $order_id ) {
 					return new \WP_REST_Response( [ 'success' => false, 'message' => '找不到訂單' ], 404 );
 				}
-				// 重置 mail_sent 標記以允許重發
-				delete_post_meta( $order_id, '_slp_mail_lock' );
 				update_post_meta( $order_id, '_slp_mail_sent', false );
 				$sent = MXP_SLP_Mail_Handler::send_payment_confirmation( $token );
 				return new \WP_REST_Response( [ 'success' => $sent ] );
@@ -224,12 +173,125 @@ final class MXP_SLP_Loader {
 		] );
 	}
 
+	public function handle_refund( \WP_REST_Request $request ): \WP_REST_Response {
+		$order_id_param = $request->get_param( 'order_id' );
+		$amount_param = $request->get_param( 'amount' );
+		$order_id = ( is_int( $order_id_param ) || is_string( $order_id_param ) )
+			? filter_var( $order_id_param, FILTER_VALIDATE_INT, [ 'options' => [ 'min_range' => 1 ] ] )
+			: false;
+		$amount = ( is_int( $amount_param ) || is_string( $amount_param ) )
+			? filter_var( $amount_param, FILTER_VALIDATE_INT, [ 'options' => [ 'min_range' => 1 ] ] )
+			: false;
+		$reason = sanitize_text_field( $request->get_param( 'reason' ) ?: '' );
+
+		if ( ! $order_id || ! $amount || 'slp_order' !== get_post_type( $order_id ) ) {
+			return new \WP_REST_Response( [ 'success' => false, 'message' => '參數錯誤' ], 400 );
+		}
+
+		$lock_key = 'refund:' . $order_id;
+		$lock_token = MXP_SLP_Security::acquire_lock( $lock_key, 45 );
+		if ( false === $lock_token ) {
+			return new \WP_REST_Response( [ 'success' => false, 'message' => '退款正在處理中' ], 409 );
+		}
+
+		try {
+			$status = get_post_meta( $order_id, '_slp_status', true );
+			if ( ! in_array( $status, [ 'SUCCEEDED', 'PARTIALLY_REFUNDED' ], true ) ) {
+				return new \WP_REST_Response( [ 'success' => false, 'message' => '此訂單目前不可退款' ], 400 );
+			}
+
+			$trade_id = get_post_meta( $order_id, '_slp_trade_order_id', true );
+			if ( ! $trade_id ) {
+				return new \WP_REST_Response( [ 'success' => false, 'message' => '無付款交易 ID' ], 400 );
+			}
+
+			$order_amount = (int) get_post_meta( $order_id, '_slp_amount', true );
+			$refunded_amount = (int) get_post_meta( $order_id, '_slp_refunded_amount', true );
+			$remaining_amount = max( 0, $order_amount - $refunded_amount );
+			if ( $amount > $remaining_amount ) {
+				return new \WP_REST_Response( [ 'success' => false, 'message' => '退款金額不可超過剩餘可退金額' ], 400 );
+			}
+
+			update_post_meta( $order_id, '_slp_pending_refund_amount', $amount );
+			update_post_meta( $order_id, '_slp_pre_refund_status', $status );
+			if ( ! MXP_SLP_Order::update_status( $order_id, 'REFUND_PENDING' ) ) {
+				return new \WP_REST_Response( [ 'success' => false, 'message' => '訂單狀態更新失敗' ], 409 );
+			}
+
+			$result = MXP_SLP_API::get_instance()->create_refund( $trade_id, $amount * 100, $reason );
+			if ( ! $result ) {
+				update_post_meta( $order_id, '_slp_status', $status, 'REFUND_PENDING' );
+				delete_post_meta( $order_id, '_slp_pending_refund_amount' );
+				delete_post_meta( $order_id, '_slp_pre_refund_status' );
+				return new \WP_REST_Response( [ 'success' => false, 'message' => '退款建立失敗' ], 502 );
+			}
+
+			if ( 'REFUND_PENDING' === get_post_meta( $order_id, '_slp_status', true ) ) {
+				update_post_meta( $order_id, '_slp_pending_refund_order_id', sanitize_text_field( $result['refundOrderId'] ?? '' ) );
+			}
+
+			return new \WP_REST_Response( [
+				'success' => true,
+				'message' => '退款已送出，等待金流確認',
+			], 202 );
+		} finally {
+			MXP_SLP_Security::release_lock( $lock_key, $lock_token );
+		}
+	}
+
+	public function export_csv(): void {
+		nocache_headers();
+		header( 'Content-Type: text/csv; charset=UTF-8' );
+		header( 'Content-Disposition: attachment; filename="slp-orders-' . gmdate( 'Y-m-d' ) . '.csv"' );
+
+		$out = fopen( 'php://output', 'w' );
+		if ( false === $out ) {
+			wp_die( esc_html__( '無法建立 CSV 輸出', 'mxp-cf7-slp' ) );
+		}
+
+		fprintf( $out, chr( 0xEF ) . chr( 0xBB ) . chr( 0xBF ) );
+		fputcsv( $out, [ '訂單', '金額', '狀態', '付款方式', 'Email', '日期' ] );
+
+		$page = 1;
+		do {
+			$order_ids = get_posts( [
+				'post_type'           => 'slp_order',
+				'post_status'         => 'any',
+				'posts_per_page'      => 200,
+				'paged'               => $page,
+				'orderby'             => 'date',
+				'order'               => 'DESC',
+				'fields'              => 'ids',
+				'ignore_sticky_posts' => true,
+			] );
+
+			foreach ( $order_ids as $order_id ) {
+				$posted = get_post_meta( $order_id, '_slp_posted_data', true );
+				$email = is_array( $posted ) ? ( MXP_SLP_Request_Builder::auto_detect_mapping( 0, $posted )['email'] ?? '' ) : '';
+				fputcsv( $out, [
+					get_the_title( $order_id ),
+					get_post_meta( $order_id, '_slp_amount', true ),
+					get_post_meta( $order_id, '_slp_status', true ),
+					get_post_meta( $order_id, '_slp_payment_method', true ),
+					$email,
+					get_the_date( 'Y-m-d H:i', $order_id ),
+				] );
+			}
+
+			$page++;
+		} while ( 200 === count( $order_ids ) );
+
+		fclose( $out );
+		exit;
+	}
+
 	public function cleanup_expired_orders(): void {
 		global $wpdb;
 
-		$expired = get_posts( [
+		$expired_ids = get_posts( [
 			'post_type'   => 'slp_order',
 			'numberposts' => 50,
+			'fields'      => 'ids',
 			'meta_query'  => [
 				[ 'key' => '_slp_status', 'value' => 'CREATED' ],
 			],
@@ -238,8 +300,8 @@ final class MXP_SLP_Loader {
 			],
 		] );
 
-		foreach ( $expired as $order ) {
-			update_post_meta( $order->ID, '_slp_status', 'EXPIRED' );
+		foreach ( $expired_ids as $order_id ) {
+			MXP_SLP_Order::update_status( $order_id, 'EXPIRED' );
 		}
 
 		$webhook_event_cutoff = time() - ( 90 * DAY_IN_SECONDS );
@@ -252,6 +314,12 @@ final class MXP_SLP_Loader {
 		foreach ( $old_event_keys as $old_event_key ) {
 			delete_option( $old_event_key );
 		}
+
+		$wpdb->query( $wpdb->prepare(
+			"DELETE FROM {$wpdb->options} WHERE option_name LIKE %s AND CAST(option_value AS UNSIGNED) < %d",
+			$wpdb->esc_like( '_slp_lock_' ) . '%',
+			time()
+		) );
 	}
 
 	private function load_admin(): void {
@@ -263,6 +331,10 @@ final class MXP_SLP_Loader {
 
 	public function activate(): void {
 		$this->create_return_page();
+		if ( ! wp_next_scheduled( 'mxp_slp_cleanup_events' ) ) {
+			wp_schedule_event( time(), 'hourly', 'mxp_slp_cleanup_events' );
+		}
+		update_option( 'mxp_slp_version', MXP_SLP_VERSION );
 	}
 
 	public function deactivate(): void {

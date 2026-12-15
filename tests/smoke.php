@@ -35,6 +35,20 @@ $assert( MXP_SLP_Security::validate_amount( 1 ), 'minimum positive amount is val
 $assert( ! MXP_SLP_Security::validate_amount( 0 ), 'zero amount is invalid' );
 $assert( MXP_SLP_Security::check_rate_limit( 'smoke-' . wp_generate_uuid4(), 1, 60 ), 'rate limiter allows first hit' );
 
+$lock_key = 'smoke-lock-' . wp_generate_uuid4();
+$first_lock_token = MXP_SLP_Security::acquire_lock( $lock_key, 30 );
+$assert( is_string( $first_lock_token ), 'atomic lock allows first holder' );
+$assert( false === MXP_SLP_Security::acquire_lock( $lock_key, 30 ), 'atomic lock rejects concurrent holder' );
+update_option( '_slp_lock_' . md5( $lock_key ), ( time() - 1 ) . ':' . $first_lock_token, false );
+$second_lock_token = MXP_SLP_Security::acquire_lock( $lock_key, 30 );
+$assert( is_string( $second_lock_token ), 'expired atomic lock can be reacquired' );
+MXP_SLP_Security::release_lock( $lock_key, $first_lock_token );
+$assert( false === MXP_SLP_Security::acquire_lock( $lock_key, 30 ), 'expired owner cannot release the new owner lock' );
+MXP_SLP_Security::release_lock( $lock_key, $second_lock_token );
+$third_lock_token = MXP_SLP_Security::acquire_lock( $lock_key, 30 );
+$assert( is_string( $third_lock_token ), 'current owner can release its atomic lock' );
+MXP_SLP_Security::release_lock( $lock_key, $third_lock_token );
+
 $fixed_amount = MXP_SLP_Request_Builder::resolve_amount( [], [
 	'amount_mode' => 'fixed',
 	'amount'      => 401,
@@ -100,6 +114,26 @@ $normalized_installments = MXP_SLP_Request_Builder::normalize_settings( [
 ] );
 $assert( [ '3', '6' ] === $normalized_installments['cc_installments'], 'credit-card installments normalize to unique strings' );
 
+$order_type = get_post_type_object( 'slp_order' );
+$expected_menu_parent = version_compare( WPCF7_VERSION, '6.2', '>=' ) ? 'wpcf7-dashboard' : 'wpcf7';
+$assert( $order_type && $expected_menu_parent === $order_type->show_in_menu, 'order menu follows the active CF7 admin parent slug' );
+$assert( $order_type && 'manage_options' === $order_type->cap->edit_posts, 'order list requires administrator capability' );
+$assert( $order_type && 'do_not_allow' === $order_type->cap->create_posts, 'orders cannot be manually created in wp-admin' );
+$assert( $order_type && 'do_not_allow' === $order_type->cap->delete_posts, 'orders cannot be bulk deleted in wp-admin' );
+
+require_once WP_PLUGIN_DIR . '/mxp-cf7-shopline-payment/admin/class-settings.php';
+$sanitized_settings = MXP_SLP_Settings::get_instance()->sanitize_settings( [
+	'environment'         => 'production',
+	'sandbox_merchant_id' => 'sandbox-merchant',
+	'sandbox_client_key'  => 'sandbox-client',
+	'live_merchant_id'    => 'live-merchant',
+	'live_client_key'     => 'live-client',
+] );
+$assert( 'sandbox-merchant' === $sanitized_settings['sandbox_merchant_id'], 'sandbox credentials survive an environment switch' );
+$assert( 'live-merchant' === $sanitized_settings['live_merchant_id'], 'live credentials save independently' );
+$assert( ! array_key_exists( 'default_payment_methods', $sanitized_settings ), 'unused global payment method setting is removed' );
+$assert( true === $sanitized_settings['_migrated_live_keys'], 'credential migration marker survives settings saves' );
+
 require_once WP_PLUGIN_DIR . '/mxp-cf7-shopline-payment/admin/class-payment-panel.php';
 $form = wpcf7_contact_form( 5 );
 if ( $form ) {
@@ -164,10 +198,14 @@ $order_id = MXP_SLP_Order::create( [
 
 $assert( is_int( $order_id ) && $order_id > 0, 'order can be created' );
 if ( is_int( $order_id ) && $order_id > 0 ) {
+	$assert( 'SLP-' . str_pad( (string) $order_id, 6, '0', STR_PAD_LEFT ) === get_the_title( $order_id ), 'order number is derived uniquely from post ID' );
 	$assert( $order_id === MXP_SLP_Order::find_by_token( str_repeat( 'c', 32 ) ), 'order can be found by token' );
 	$assert( $order_id === MXP_SLP_Order::find_by_session_id( 'smoke-session' ), 'order can be found by session id' );
-	$assert( MXP_SLP_Order::update_status( $order_id, 'SUCCEEDED' ), 'order transitions from CREATED to SUCCEEDED' );
-	$assert( ! MXP_SLP_Order::update_status( $order_id, 'FAILED' ), 'terminal SUCCEEDED order does not regress to FAILED' );
+	$assert( MXP_SLP_Order::update_status( $order_id, 'PENDING' ), 'order transitions from CREATED to PENDING' );
+	$assert( MXP_SLP_Order::update_status( $order_id, 'SUCCEEDED' ), 'order transitions from PENDING to SUCCEEDED' );
+	$assert( MXP_SLP_Order::update_status( $order_id, 'REFUND_PENDING' ), 'successful order transitions to refund pending' );
+	$assert( MXP_SLP_Order::update_status( $order_id, 'PARTIALLY_REFUNDED' ), 'refund pending order supports partial refund completion' );
+	$assert( ! MXP_SLP_Order::update_status( $order_id, 'FAILED' ), 'paid order does not regress to FAILED' );
 	wp_delete_post( $order_id, true );
 }
 

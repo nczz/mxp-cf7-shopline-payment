@@ -133,6 +133,65 @@ $assert( 200 === $failed->get_status(), 'valid trade.failed webhook returns 200'
 $assert( 'FAILED' === get_post_meta( $failed_order_id, '_slp_status', true ), 'trade.failed marks order failed' );
 $assert( 'TEST_FAILED' === get_post_meta( $failed_order_id, '_slp_error_code', true ), 'trade.failed stores error code' );
 
+$missing_event_id = 'evt_missing_' . wp_generate_password( 8, false, false );
+$missing = $send_webhook( [
+	'id'   => $missing_event_id,
+	'type' => 'session.succeeded',
+	'data' => [ 'sessionId' => 'missing-session' ],
+] );
+$missing_event_key = '_slp_evt_' . substr( md5( $missing_event_id ), 0, 16 );
+$assert( 503 === $missing->get_status(), 'known webhook retries when its order is temporarily unavailable' );
+$assert( false === get_option( $missing_event_key, false ), 'retryable webhook is not marked processed' );
+
+$refund_token = str_repeat( 'f', 32 );
+$refund_order_id = MXP_SLP_Order::create( [
+	'token'          => $refund_token,
+	'session_id'     => 'smoke-refund-session',
+	'reference_id'   => $refund_token,
+	'form_id'        => 0,
+	'posted_data'    => [ 'your-email' => 'buyer@example.com' ],
+	'amount'         => 401,
+	'currency'       => 'TWD',
+	'status'         => 'SUCCEEDED',
+	'trade_order_id' => 'trade_smoke_refund',
+	'mail_sent'      => true,
+] );
+$created_order_ids[] = $refund_order_id;
+update_post_meta( $refund_order_id, '_slp_pending_refund_amount', 100 );
+MXP_SLP_Order::update_status( $refund_order_id, 'REFUND_PENDING' );
+
+$partial_refund_event_id = 'evt_partial_refund_' . wp_generate_password( 8, false, false );
+$event_ids[] = $partial_refund_event_id;
+$partial_refund = $send_webhook( [
+	'id'   => $partial_refund_event_id,
+	'type' => 'trade.refund.succeeded',
+	'data' => [
+		'tradeOrderId'  => 'trade_smoke_refund',
+		'refundOrderId' => 'refund_smoke_1',
+		'amount'        => [ 'value' => 10000, 'currency' => 'TWD' ],
+	],
+] );
+$assert( 200 === $partial_refund->get_status(), 'partial refund webhook returns 200' );
+$assert( 'PARTIALLY_REFUNDED' === get_post_meta( $refund_order_id, '_slp_status', true ), 'partial refund keeps remaining refundable balance' );
+$assert( 100 === (int) get_post_meta( $refund_order_id, '_slp_refunded_amount', true ), 'partial refund stores cumulative amount in TWD' );
+
+update_post_meta( $refund_order_id, '_slp_pending_refund_amount', 301 );
+MXP_SLP_Order::update_status( $refund_order_id, 'REFUND_PENDING' );
+$final_refund_event_id = 'evt_final_refund_' . wp_generate_password( 8, false, false );
+$event_ids[] = $final_refund_event_id;
+$final_refund = $send_webhook( [
+	'id'   => $final_refund_event_id,
+	'type' => 'trade.refund.succeeded',
+	'data' => [
+		'tradeOrderId'  => 'trade_smoke_refund',
+		'refundOrderId' => 'refund_smoke_2',
+		'amount'        => [ 'value' => 30100, 'currency' => 'TWD' ],
+	],
+] );
+$assert( 200 === $final_refund->get_status(), 'final refund webhook returns 200' );
+$assert( 'REFUNDED' === get_post_meta( $refund_order_id, '_slp_status', true ), 'cumulative full refund closes the order' );
+$assert( 401 === (int) get_post_meta( $refund_order_id, '_slp_refunded_amount', true ), 'full refund total is capped at order amount' );
+
 foreach ( $created_order_ids as $created_order_id ) {
 	if ( $created_order_id ) {
 		wp_delete_post( $created_order_id, true );

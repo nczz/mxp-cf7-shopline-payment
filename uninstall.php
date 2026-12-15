@@ -13,6 +13,7 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 delete_option( 'mxp_slp_settings' );
 delete_option( '_slp_order_counter' );
 delete_option( '_slp_webhook_last_received' );
+delete_option( 'mxp_slp_version' );
 
 // 刪除所有訂單 CPT
 $orders = get_posts( [
@@ -36,10 +37,9 @@ if ( $return_page ) {
 global $wpdb;
 $wpdb->delete( $wpdb->postmeta, [ 'meta_key' => '_slp_payment_settings' ] );
 
-// 刪除 event id 去重記錄
+// 刪除 event id、鎖與 rate limit 記錄
 $wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_slp_evt_%'" );
-
-// 刪除 rate limit transients
+$wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '_slp_lock_%'" );
 $wpdb->query( "DELETE FROM {$wpdb->options} WHERE option_name LIKE '%_slp_rate_%'" );
 
 // 清除 cron

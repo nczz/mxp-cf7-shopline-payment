@@ -28,15 +28,13 @@
 				return;
 			}
 
-			if (data.status === 'SUCCEEDED') {
+			if (['SUCCEEDED', 'REFUND_PENDING', 'PARTIALLY_REFUNDED', 'REFUNDED'].indexOf(data.status) !== -1) {
 				showSuccess(data);
 				clearStoredToken();
 			} else if (data.status === 'EXPIRED' || data.status === 'FAILED') {
 				showFailed(data, token);
 			} else if (data.virtual_account) {
 				showATMPending(data);
-			} else if (attempt >= 10) {
-				showFailed(data, token);
 			} else if (attempt < maxAttempts) {
 				showPending();
 				setTimeout(function() { pollStatus(token, attempt + 1); }, interval);
@@ -130,13 +128,12 @@
 		container.innerHTML = '<div class="slp-status slp-status-failed"><div class="slp-icon">✗</div><h2>錯誤</h2><p>' + esc(msg) + '</p></div>';
 	}
 
-	// #6: 失敗原因判斷
+	// 顯示後端確認的失敗原因。
 	function getFailureReason(data) {
 		if (data.status === 'EXPIRED') {
 			return '付款已逾時，請重新嘗試。';
 		}
-		// 可以根據 error_msg 顯示更具體的原因（未來從 API 取得）
-		return '您的付款尚未成功完成，可能是付款方式驗證失敗或交易被取消。';
+		return data.error_message || '您的付款未成功完成，請重新嘗試。';
 	}
 
 	function doRetry(token, btn) {

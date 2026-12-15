@@ -117,6 +117,63 @@ final class MXP_SLP_Security {
 		return true;
 	}
 
+	/**
+	 * @return non-empty-string|false Lock owner token, or false when held elsewhere.
+	 */
+	public static function acquire_lock( string $resource, int $ttl = 60 ): string|false {
+		global $wpdb;
+
+		$option_name = '_slp_lock_' . md5( $resource );
+		$token = bin2hex( random_bytes( 16 ) );
+		$value = ( time() + max( 1, $ttl ) ) . ':' . $token;
+
+		if ( add_option( $option_name, $value, '', false ) ) {
+			return $token;
+		}
+
+		$current_value = (string) get_option( $option_name );
+		$current_expiry = (int) $current_value;
+		if ( $current_expiry >= time() ) {
+			return false;
+		}
+
+		$deleted = $wpdb->query( $wpdb->prepare(
+			"DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s",
+			$option_name,
+			$current_value
+		) );
+		if ( 1 !== $deleted ) {
+			return false;
+		}
+
+		wp_cache_delete( $option_name, 'options' );
+		return add_option( $option_name, $value, '', false ) ? $token : false;
+	}
+
+	public static function release_lock( string $resource, string $token ): void {
+		global $wpdb;
+
+		$option_name = '_slp_lock_' . md5( $resource );
+		$current_value = get_option( $option_name, false );
+		if ( ! is_string( $current_value ) ) {
+			return;
+		}
+
+		$separator = strpos( $current_value, ':' );
+		if ( false === $separator || ! hash_equals( substr( $current_value, $separator + 1 ), $token ) ) {
+			return;
+		}
+
+		$deleted = $wpdb->query( $wpdb->prepare(
+			"DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s",
+			$option_name,
+			$current_value
+		) );
+		if ( 1 === $deleted ) {
+			wp_cache_delete( $option_name, 'options' );
+		}
+	}
+
 	public static function generate_order_token(): string {
 		return wp_generate_password( 32, false, false );
 	}

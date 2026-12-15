@@ -58,16 +58,12 @@ function mxp_slp_handle_before_send_mail( $contact_form, &$abort, $submission ):
 		return;
 	}
 
-	// 產生訂單 token
 	$token = MXP_SLP_Security::generate_order_token();
-
-	// Return URL
 	$return_page = get_page_by_path( 'slp-payment-return' );
 	$return_url = $return_page
 		? add_query_arg( 'token', $token, get_permalink( $return_page ) )
 		: home_url( '/?slp_return=1&token=' . $token );
 
-	// 組裝 API 請求
 	$request_body = MXP_SLP_Request_Builder::build_session_request(
 		$form_id,
 		$posted_data,
@@ -76,7 +72,6 @@ function mxp_slp_handle_before_send_mail( $contact_form, &$abort, $submission ):
 		$amount
 	);
 
-	// 呼叫 SLP API
 	$api = MXP_SLP_API::get_instance();
 	if ( ! $api->has_credentials() ) {
 		$abort = true;
@@ -85,40 +80,48 @@ function mxp_slp_handle_before_send_mail( $contact_form, &$abort, $submission ):
 		return;
 	}
 
-	$result = $api->create_session( $request_body );
+	$order_id = MXP_SLP_Order::create( [
+		'token'         => $token,
+		'session_id'    => '',
+		'reference_id'  => $token,
+		'form_id'       => $form_id,
+		'posted_data'   => $posted_data,
+		'amount'        => $amount,
+		'currency'      => 'TWD',
+		'status'        => 'CREATED',
+		'mail_sent'     => false,
+		'retry_count'   => 0,
+		'referer_url'   => mxp_slp_get_submission_referer_url( $submission ),
+		'amount_source' => $amount_data['source'],
+		'amount_field'  => $amount_data['field'],
+	] );
 
-	if ( ! $result || empty( $result['sessionId'] ) ) {
+	if ( ! $order_id ) {
+		$abort = true;
+		$submission->set_status( 'aborted' );
+		$submission->set_response( __( '無法建立付款訂單，請稍後再試', 'mxp-cf7-slp' ) );
+		return;
+	}
+
+	$result = $api->create_session( $request_body );
+	if ( ! $result || empty( $result['sessionId'] ) || empty( $result['sessionUrl'] ) ) {
+		MXP_SLP_Order::update_status( $order_id, 'FAILED' );
+		update_post_meta( $order_id, '_slp_error_code', 'SESSION_CREATE_FAILED' );
 		$abort = true;
 		$submission->set_status( 'aborted' );
 		$submission->set_response( __( '付款服務暫時無法使用，請稍後再試', 'mxp-cf7-slp' ) );
 		return;
 	}
 
-	// 建立訂單
-	MXP_SLP_Order::create( [
-		'token'        => $token,
-		'session_id'   => $result['sessionId'],
-		'reference_id' => $token,
-		'form_id'      => $form_id,
-		'posted_data'  => $posted_data,
-		'amount'       => $amount,
-		'currency'     => 'TWD',
-		'status'       => 'CREATED',
-		'mail_sent'    => false,
-		'retry_count'  => 0,
-		'referer_url'  => mxp_slp_get_submission_referer_url( $submission ),
-		'amount_source' => $amount_data['source'],
-		'amount_field' => $amount_data['field'],
-	] );
+	update_post_meta( $order_id, '_slp_session_id', sanitize_text_field( $result['sessionId'] ) );
 
-	// 設定回應
 	$abort = true;
 	$submission->set_status( 'payment_required' );
 	$submission->set_response( __( '正在導向付款頁面...', 'mxp-cf7-slp' ) );
 	$submission->add_result_props( [
 		'shopline_payment' => [
-			'session_url'  => $result['sessionUrl'],
-			'order_token'  => $token,
+			'session_url' => esc_url_raw( $result['sessionUrl'] ),
+			'order_token' => $token,
 		],
 	] );
 }
@@ -156,7 +159,13 @@ function mxp_slp_handle_create_payment( WP_REST_Request $request ): WP_REST_Resp
 	$token       = sanitize_text_field( $request->get_param( 'order_token' ) );
 	$pay_session = $request->get_param( 'paySession' );
 
-	if ( ! $token || ! MXP_SLP_Security::is_valid_order_token( $token ) || ! $pay_session ) {
+	if (
+		! $token ||
+		! MXP_SLP_Security::is_valid_order_token( $token ) ||
+		! is_string( $pay_session ) ||
+		'' === $pay_session ||
+		strlen( $pay_session ) > 8192
+	) {
 		return new WP_REST_Response( [ 'error' => 'missing_params' ], 400 );
 	}
 
@@ -165,105 +174,110 @@ function mxp_slp_handle_create_payment( WP_REST_Request $request ): WP_REST_Resp
 		return new WP_REST_Response( [ 'error' => 'order_not_found' ], 404 );
 	}
 
-	// 驗證訂單狀態必須為 CREATED（防止重複付款）
-	$status = get_post_meta( $order_id, '_slp_status', true );
-	if ( 'CREATED' !== $status ) {
-		return new WP_REST_Response( [ 'error' => 'invalid_order_status' ], 400 );
-	}
-
-	// Rate limit
 	$ip = $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1';
 	if ( ! MXP_SLP_Security::check_rate_limit( $ip ) ) {
 		return new WP_REST_Response( [ 'error' => 'rate_limited' ], 429 );
 	}
 
-	$form_id     = (int) get_post_meta( $order_id, '_slp_form_id', true );
-	$posted_data = get_post_meta( $order_id, '_slp_posted_data', true );
-	$amount = (int) get_post_meta( $order_id, '_slp_amount', true );
-	if ( ! MXP_SLP_Security::validate_amount( $amount ) ) {
-		return new WP_REST_Response( [ 'error' => 'invalid_order_amount' ], 400 );
+	$lock_key = 'create-payment:' . $order_id;
+	$lock_token = MXP_SLP_Security::acquire_lock( $lock_key, 45 );
+	if ( false === $lock_token ) {
+		return new WP_REST_Response( [ 'error' => 'payment_in_progress' ], 409 );
 	}
-	$amount_cents = $amount * 100;
 
-	$mapping = MXP_SLP_Request_Builder::auto_detect_mapping( $form_id, $posted_data );
-	$email = $mapping['email'] ?? '';
-	$name  = $mapping['name'] ?? '';
-	[ $first_name, $last_name ] = MXP_SLP_Request_Builder::split_name( $name );
-	$phone = MXP_SLP_Request_Builder::format_phone( $mapping['phone'] ?? '' );
+	try {
+		if ( 'CREATED' !== get_post_meta( $order_id, '_slp_status', true ) ) {
+			return new WP_REST_Response( [ 'error' => 'invalid_order_status' ], 409 );
+		}
 
-	$personal_info = array_filter( [
-		'firstName' => $first_name,
-		'lastName'  => $last_name ?: $email,
-		'email'     => $email,
-		'phone'     => $phone,
-	] );
+		$form_id     = (int) get_post_meta( $order_id, '_slp_form_id', true );
+		$posted_data = get_post_meta( $order_id, '_slp_posted_data', true );
+		$amount = (int) get_post_meta( $order_id, '_slp_amount', true );
+		if ( ! is_array( $posted_data ) || ! MXP_SLP_Security::validate_amount( $amount ) ) {
+			return new WP_REST_Response( [ 'error' => 'invalid_order_data' ], 400 );
+		}
+		$amount_cents = $amount * 100;
 
-	$return_page = get_page_by_path( 'slp-payment-return' );
-	$return_url = $return_page
-		? add_query_arg( 'token', $token, get_permalink( $return_page ) )
-		: home_url( '/?slp_return=1&token=' . $token );
+		$mapping = MXP_SLP_Request_Builder::auto_detect_mapping( $form_id, $posted_data );
+		$email = $mapping['email'] ?? '';
+		$name  = $mapping['name'] ?? '';
+		[ $first_name, $last_name ] = MXP_SLP_Request_Builder::split_name( $name );
+		$phone = MXP_SLP_Request_Builder::format_phone( $mapping['phone'] ?? '' );
 
-	$contact_form = wpcf7_contact_form( $form_id );
-	$product_name = $contact_form ? $contact_form->title() : '商品';
+		$personal_info = array_filter( [
+			'firstName' => $first_name,
+			'lastName'  => $last_name ?: $email,
+			'email'     => $email,
+			'phone'     => $phone,
+		] );
 
-	$body = [
-		'acquirerType'     => 'SDK',
-		'referenceOrderId' => $token,
-		'amount'           => [ 'value' => $amount_cents, 'currency' => 'TWD' ],
-		'language'         => 'zh-TW',
-		'returnUrl'        => $return_url,
-		'paySession'       => $pay_session,
-		'confirm'          => [
-			'paymentMethod'   => 'CreditCard',
-			'paymentBehavior' => 'Regular',
-			'autoCapture'     => true,
-		],
-		'order' => [
-			'products' => [ [
-				'id'       => (string) $form_id,
-				'name'     => $product_name,
-				'quantity' => 1,
-				'amount'   => [ 'value' => $amount_cents, 'currency' => 'TWD' ],
-			] ],
-			'shipping' => [
-				'shippingMethod' => '數位商品',
-				'carrier'        => '電子郵件',
-				'personalInfo'   => $personal_info,
-				'address'        => [ 'countryCode' => 'TW', 'street' => '數位商品無需寄送' ],
+		$return_page = get_page_by_path( 'slp-payment-return' );
+		$return_url = $return_page
+			? add_query_arg( 'token', $token, get_permalink( $return_page ) )
+			: home_url( '/?slp_return=1&token=' . $token );
+
+		$contact_form = wpcf7_contact_form( $form_id );
+		$product_name = $contact_form ? $contact_form->title() : '商品';
+
+		$body = [
+			'acquirerType'     => 'SDK',
+			'referenceOrderId' => $token,
+			'amount'           => [ 'value' => $amount_cents, 'currency' => 'TWD' ],
+			'language'         => 'zh-TW',
+			'returnUrl'        => $return_url,
+			'paySession'       => $pay_session,
+			'confirm'          => [
+				'paymentMethod'   => 'CreditCard',
+				'paymentBehavior' => 'Regular',
+				'autoCapture'     => true,
 			],
-		],
-		'customer' => [
-			'referenceCustomerId' => $email ? md5( $email ) : 'guest_' . substr( $token, 0, 16 ),
-			'personalInfo'        => $personal_info,
-		],
-		'client' => [ 'ip' => $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1' ],
-		'billing' => [
-			'personalInfo' => $personal_info,
-			'address'      => [ 'countryCode' => 'TW', 'street' => '線上交易' ],
-		],
-	];
+			'order' => [
+				'products' => [ [
+					'id'       => (string) $form_id,
+					'name'     => $product_name,
+					'quantity' => 1,
+					'amount'   => [ 'value' => $amount_cents, 'currency' => 'TWD' ],
+				] ],
+				'shipping' => [
+					'shippingMethod' => '數位商品',
+					'carrier'        => '電子郵件',
+					'personalInfo'   => $personal_info,
+					'address'        => [ 'countryCode' => 'TW', 'street' => '數位商品無需寄送' ],
+				],
+			],
+			'customer' => [
+				'referenceCustomerId' => $email ? md5( $email ) : 'guest_' . substr( $token, 0, 16 ),
+				'personalInfo'        => $personal_info,
+			],
+			'client' => [ 'ip' => $ip ],
+			'billing' => [
+				'personalInfo' => $personal_info,
+				'address'      => [ 'countryCode' => 'TW', 'street' => '線上交易' ],
+			],
+		];
 
-	// 呼叫 SLP Payment API（使用 API 類別的 create_payment 方法）
-	$api = MXP_SLP_API::get_instance();
-	if ( ! $api->has_credentials() ) {
-		return new WP_REST_Response( [ 'error' => 'payment_not_configured' ], 503 );
+		$api = MXP_SLP_API::get_instance();
+		if ( ! $api->has_credentials() ) {
+			return new WP_REST_Response( [ 'error' => 'payment_not_configured' ], 503 );
+		}
+
+		$data = $api->create_payment( $body );
+		if ( ! $data || empty( $data['nextAction'] ) ) {
+			return new WP_REST_Response( [ 'error' => 'payment_failed' ], 502 );
+		}
+
+		if ( ! empty( $data['tradeOrderId'] ) ) {
+			update_post_meta( $order_id, '_slp_trade_order_id', sanitize_text_field( $data['tradeOrderId'] ) );
+		}
+		MXP_SLP_Order::update_status( $order_id, 'PENDING' );
+
+		return new WP_REST_Response( [
+			'nextAction'   => $data['nextAction'],
+			'tradeOrderId' => $data['tradeOrderId'] ?? '',
+		] );
+	} finally {
+		MXP_SLP_Security::release_lock( $lock_key, $lock_token );
 	}
-
-	$data = $api->create_payment( $body );
-
-	if ( ! $data || empty( $data['nextAction'] ) ) {
-		return new WP_REST_Response( [ 'error' => 'payment_failed' ], 400 );
-	}
-
-	// 記錄 tradeOrderId
-	if ( ! empty( $data['tradeOrderId'] ) ) {
-		update_post_meta( $order_id, '_slp_trade_order_id', $data['tradeOrderId'] );
-	}
-
-	return new WP_REST_Response( [
-		'nextAction'   => $data['nextAction'],
-		'tradeOrderId' => $data['tradeOrderId'] ?? '',
-	] );
 }
 
 // Special Mail Tags — 在正常 submission 流程中也能使用

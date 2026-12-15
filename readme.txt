@@ -4,7 +4,7 @@ Tags: contact form 7, payment, shopline, taiwan, credit card, line pay
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 8.0
-Stable tag: 1.2.0
+Stable tag: 1.2.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -24,14 +24,16 @@ MXP CF7 Shopline Payment 是台灣唯一的 CF7 在地金流外掛，支援：
 = 特色 =
 
 * 在 CF7 表單編輯頁直接設定固定金額、顧客自填金額或讀取 CF7 欄位金額
-* 可設定付款金額上下限與建議金額快速選項
+* 顧客自填金額預設必須付款；可逐表單明確開啟「金額留空時一般送出」
+* 可設定付款金額上下限、建議金額與一般送出按鈕文字
 * 簡易模式：數位商品僅需 Email 即可收款
 * 自動偵測表單欄位映射
-* 付款成功自動發送 CF7 郵件通知
+* 付款成功自動發送 CF7 郵件通知，可選擇加入付款摘要
 * 後台訂單管理和交易記錄
 * 支援退款操作
 * Webhook 即時狀態更新
 * 付款失敗可一鍵重試（免重填表單）
+* 提供表單設定、訂單儲存資料及管理員郵件 filters，網站客製化不需修改外掛核心
 
 == Installation ==
 
@@ -55,7 +57,29 @@ MXP CF7 Shopline Payment 是台灣唯一的 CF7 在地金流外掛，支援：
 
 可以，在付款 Tab 中勾選需要的分期期數即可。
 
+= 如何在付款成功郵件中使用交易資料？ =
+
+CF7 的管理員郵件和回覆郵件可使用 `[_slp_amount]`、`[_slp_order_number]`、`[_slp_payment_method]`、`[_slp_session_id]`、`[_slp_trade_order_id]`。也可在「付款」Tab 開啟付款摘要。
+
+= 如何做網站專屬客製化而不修改外掛？ =
+
+外掛提供下列 WordPress filters：
+
+* `mxp_slp_form_settings( array $settings, int $form_id )`：調整單一表單的有效付款設定。
+* `mxp_slp_stored_posted_data( array $stored_data, array $posted_data, int $form_id )`：在訂單寫入前移除網站專屬暫存或反垃圾欄位。
+* `mxp_slp_payment_summary_mail( array $mail, array $settings )`：調整外掛產生的付款摘要。
+* `mxp_slp_admin_mail( array $mail, int $order_id, int $form_id, array $settings, array $slp_data )`：在管理員郵件送出前做最終調整。
+
+`mxp_slp_stored_posted_data` 預設已移除 CF7 transport 欄位、外掛控制欄位及常見 CAPTCHA、蜜罐與 PoW 暫存值。Filter callback 必須回傳 array；非 array 回傳值會被忽略。
+
 == Changelog ==
+
+= 1.2.1 =
+* 顧客自填金額新增逐表單「允許不付款送出」設定；新表單預設必須付款，既有表單升級時保留原行為
+* 付款成功的管理員通知摘要改為逐表單啟用，可設定主旨前綴並完整支援翻譯
+* 新增付款設定、付款摘要、管理員郵件與訂單儲存資料 filters，支援不修改外掛核心的網站客製化
+* 訂單寫入前移除 CF7 transport、付款控制及常見反垃圾暫存欄位
+* 免費聯絡仍沿用原 CF7 通知，不會被標示為付款成功
 
 = 1.2.0 =
 * 相容 Contact Form 7 6.2 新後台選單，恢復設定與訂單入口

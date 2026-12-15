@@ -20,7 +20,7 @@ function mxp_slp_register_form_tag(): void {
 function mxp_slp_form_tag_handler( $tag ): string {
 	$contact_form = WPCF7_ContactForm::get_current();
 	$form_id = $contact_form ? $contact_form->id() : 0;
-	$settings = MXP_SLP_Request_Builder::normalize_settings( get_post_meta( $form_id, '_slp_payment_settings', true ) ?: [] );
+	$settings = MXP_SLP_Request_Builder::get_form_settings( $form_id );
 
 	$amount = $settings['amount'] ?? 0;
 	$button_text = $settings['button_text'] ?? '';
@@ -70,7 +70,7 @@ function mxp_slp_form_tag_handler( $tag ): string {
 		fn( $installment ) => preg_match( '/^(0|3|6|9|12|18|24)$/', (string) $installment )
 	) );
 
-	$html = '<div class="wpcf7-shopline-payment" data-mode="' . esc_attr( $mode ) . '" data-form-id="' . esc_attr( $form_id ) . '" data-amount-mode="' . esc_attr( $settings['amount_mode'] ) . '" data-amount-min="' . esc_attr( $settings['amount_min'] ) . '" data-amount-max="' . esc_attr( $settings['amount_max'] ) . '" data-sdk-amount="' . esc_attr( $amount * 100 ) . '" data-cc-installments="' . esc_attr( wp_json_encode( $sdk_installments ) ) . '">';
+	$html = '<div class="wpcf7-shopline-payment" data-mode="' . esc_attr( $mode ) . '" data-form-id="' . esc_attr( $form_id ) . '" data-amount-mode="' . esc_attr( $settings['amount_mode'] ) . '" data-allow-unpaid-submission="' . esc_attr( $settings['allow_unpaid_submission'] ? '1' : '0' ) . '" data-unpaid-button-text="' . esc_attr( $settings['unpaid_button_text'] ) . '" data-amount-min="' . esc_attr( $settings['amount_min'] ) . '" data-amount-max="' . esc_attr( $settings['amount_max'] ) . '" data-sdk-amount="' . esc_attr( $amount * 100 ) . '" data-cc-installments="' . esc_attr( wp_json_encode( $sdk_installments ) ) . '">';
 
 	// SDK 容器（僅 hybrid 模式）
 	if ( $has_sdk_methods ) {
@@ -87,7 +87,7 @@ function mxp_slp_form_tag_handler( $tag ): string {
 	if ( 'user_input' === $settings['amount_mode'] ) {
 		$html .= '<div class="slp-custom-amount">';
 		$html .= '<label class="slp-custom-amount-label" for="slp-amount-' . esc_attr( $form_id ) . '">' . esc_html__( '付款金額', 'mxp-cf7-slp' ) . '</label>';
-		$html .= '<div class="slp-custom-amount-control"><span class="slp-currency-prefix">NT$</span><input id="slp-amount-' . esc_attr( $form_id ) . '" type="number" inputmode="numeric" pattern="[0-9]*" name="slp_amount" min="' . esc_attr( $settings['amount_min'] ) . '" max="' . esc_attr( $settings['amount_max'] ) . '" step="1" placeholder="' . esc_attr( number_format( $settings['amount_min'] ) ) . '" autocomplete="off"></div>';
+		$html .= '<div class="slp-custom-amount-control"><span class="slp-currency-prefix">NT$</span><input id="slp-amount-' . esc_attr( $form_id ) . '" type="number" inputmode="numeric" pattern="[0-9]*" name="slp_amount" min="' . esc_attr( $settings['amount_min'] ) . '" max="' . esc_attr( $settings['amount_max'] ) . '" step="1" placeholder="' . esc_attr( number_format( $settings['amount_min'] ) ) . '" autocomplete="off"' . ( $settings['allow_unpaid_submission'] ? '' : ' required' ) . '></div>';
 		if ( ! empty( $settings['suggested_amounts'] ) ) {
 			$html .= '<div class="slp-suggested-amounts" aria-label="' . esc_attr__( '建議金額', 'mxp-cf7-slp' ) . '">';
 			foreach ( $settings['suggested_amounts'] as $suggested_amount ) {

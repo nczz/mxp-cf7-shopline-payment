@@ -73,7 +73,11 @@ final class MXP_SLP_Mail_Handler {
 			add_filter( 'wpcf7_mail_tag_replaced', $tag_filter, 10, 4 );
 			add_filter( 'wpcf7_special_mail_tags', $special_filter, 20, 4 );
 
+			$settings = MXP_SLP_Request_Builder::get_form_settings( $form_id );
 			$mail_prop = $contact_form->prop( 'mail' );
+			if ( $mail_prop ) {
+				$mail_prop = self::prepare_admin_mail( $mail_prop, $order_id, $form_id, $settings, $slp_data );
+			}
 			$sent = $mail_prop ? (bool) WPCF7_Mail::send( $mail_prop, 'mail' ) : false;
 
 			$mail_2 = $contact_form->prop( 'mail_2' );
@@ -111,5 +115,81 @@ final class MXP_SLP_Mail_Handler {
 			}
 			MXP_SLP_Security::release_lock( $lock_key, $lock_token );
 		}
+	}
+
+	public static function prepare_admin_mail(
+		array $mail,
+		int $order_id,
+		int $form_id,
+		array $settings,
+		array $slp_data
+	): array {
+		if ( ! empty( $settings['add_payment_summary'] ) ) {
+			$mail = self::add_payment_summary( $mail, $settings );
+		}
+
+		/**
+		 * Filters the administrator email immediately before CF7 sends it.
+		 *
+		 * @param array $mail     CF7 mail properties.
+		 * @param int   $order_id Payment order post ID.
+		 * @param int   $form_id  Contact Form 7 form ID.
+		 * @param array $settings Effective payment settings.
+		 * @param array $slp_data Payment mail-tag values.
+		 */
+		$filtered = apply_filters( 'mxp_slp_admin_mail', $mail, $order_id, $form_id, $settings, $slp_data );
+
+		return is_array( $filtered ) ? $filtered : $mail;
+	}
+
+	private static function add_payment_summary( array $mail, array $settings ): array {
+		$prefix = trim( (string) ( $settings['payment_subject_prefix'] ?? '' ) );
+		if ( '' !== $prefix ) {
+			$original_subject = trim( (string) ( $mail['subject'] ?? '' ) );
+			$mail['subject'] = '[' . $prefix . '] [_slp_order_number] [_slp_amount]';
+			if ( '' !== $original_subject ) {
+				$mail['subject'] .= ' — ' . $original_subject;
+			}
+		}
+
+		$heading = esc_html__( '付款成功', 'mxp-cf7-slp' );
+		$labels = [
+			'order'   => esc_html__( '訂單編號', 'mxp-cf7-slp' ),
+			'amount'  => esc_html__( '付款金額', 'mxp-cf7-slp' ),
+			'method'  => esc_html__( '付款方式', 'mxp-cf7-slp' ),
+			'trade'   => esc_html__( '交易編號', 'mxp-cf7-slp' ),
+			'session' => esc_html__( 'Session ID', 'mxp-cf7-slp' ),
+		];
+
+		if ( ! empty( $mail['use_html'] ) ) {
+			$summary = '<h2>' . $heading . '</h2>'
+				. '<table role="presentation" style="border-collapse:collapse;margin:0 0 20px">'
+				. '<tr><th style="padding:4px 16px 4px 0;text-align:left">' . $labels['order'] . '</th><td>[_slp_order_number]</td></tr>'
+				. '<tr><th style="padding:4px 16px 4px 0;text-align:left">' . $labels['amount'] . '</th><td>[_slp_amount]</td></tr>'
+				. '<tr><th style="padding:4px 16px 4px 0;text-align:left">' . $labels['method'] . '</th><td>[_slp_payment_method]</td></tr>'
+				. '<tr><th style="padding:4px 16px 4px 0;text-align:left">' . $labels['trade'] . '</th><td>[_slp_trade_order_id]</td></tr>'
+				. '<tr><th style="padding:4px 16px 4px 0;text-align:left">' . $labels['session'] . '</th><td>[_slp_session_id]</td></tr>'
+				. '</table>';
+		} else {
+			$summary = wp_strip_all_tags( $heading ) . "\n"
+				. wp_strip_all_tags( $labels['order'] ) . "：[_slp_order_number]\n"
+				. wp_strip_all_tags( $labels['amount'] ) . "：[_slp_amount]\n"
+				. wp_strip_all_tags( $labels['method'] ) . "：[_slp_payment_method]\n"
+				. wp_strip_all_tags( $labels['trade'] ) . "：[_slp_trade_order_id]\n"
+				. wp_strip_all_tags( $labels['session'] ) . '：[_slp_session_id]';
+		}
+
+		$original_body = trim( (string) ( $mail['body'] ?? '' ) );
+		$mail['body'] = $summary . ( '' !== $original_body ? "\n\n" . $original_body : '' );
+
+		/**
+		 * Filters the generated payment-summary email.
+		 *
+		 * @param array $mail     CF7 mail properties with the summary prepended.
+		 * @param array $settings Effective payment settings.
+		 */
+		$filtered = apply_filters( 'mxp_slp_payment_summary_mail', $mail, $settings );
+
+		return is_array( $filtered ) ? $filtered : $mail;
 	}
 }

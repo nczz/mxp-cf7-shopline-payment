@@ -100,7 +100,39 @@ final class MXP_SLP_Loader {
 			wp_schedule_event( time(), 'hourly', 'mxp_slp_cleanup_events' );
 		}
 
+		if ( version_compare( $installed_version ?: '0.0.0', '1.2.1', '<' ) ) {
+			$this->migrate_optional_amount_forms();
+		}
+
 		update_option( 'mxp_slp_version', MXP_SLP_VERSION );
+	}
+
+	/**
+	 * Existing user-input forms historically treated an empty amount as a normal CF7
+	 * submission. Preserve that contract on upgrade; new forms default to payment-only.
+	 */
+	private function migrate_optional_amount_forms(): void {
+		$form_ids = get_posts( [
+			'post_type'      => 'wpcf7_contact_form',
+			'post_status'    => 'any',
+			'fields'         => 'ids',
+			'posts_per_page' => -1,
+			'no_found_rows'  => true,
+		] );
+
+		foreach ( $form_ids as $form_id ) {
+			$settings = get_post_meta( $form_id, '_slp_payment_settings', true );
+			if (
+				! is_array( $settings )
+				|| 'user_input' !== ( $settings['amount_mode'] ?? '' )
+				|| array_key_exists( 'allow_unpaid_submission', $settings )
+			) {
+				continue;
+			}
+
+			$settings['allow_unpaid_submission'] = true;
+			update_post_meta( $form_id, '_slp_payment_settings', $settings );
+		}
 	}
 
 	private function load_textdomain(): void {

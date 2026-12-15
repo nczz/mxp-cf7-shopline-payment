@@ -8,13 +8,18 @@
 		document.querySelectorAll('.wpcf7-shopline-payment').forEach(function(widget) {
 			var form = widget.closest('.wpcf7-form');
 			if (!form) return;
-			var isUserInput = widget.dataset.amountMode === 'user_input';
-			if (isUserInput) {
-				// user_input 模式：預設顯示原生 submit，隱藏付款按鈕
+			var allowsUnpaid = widget.dataset.amountMode === 'user_input'
+				&& widget.dataset.allowUnpaidSubmission === '1';
+			var nativeButtons = form.querySelectorAll('.wpcf7-submit:not(.slp-submit-btn)');
+			if (allowsUnpaid) {
 				widget.querySelector('.slp-submit-btn').style.display = 'none';
+				nativeButtons.forEach(function(btn) {
+					if (!widget.dataset.unpaidButtonText) return;
+					if ('value' in btn) btn.value = widget.dataset.unpaidButtonText;
+					else btn.textContent = widget.dataset.unpaidButtonText;
+				});
 			} else {
-				// 其他模式：隱藏原生 submit
-				form.querySelectorAll('.wpcf7-submit:not(.slp-submit-btn)').forEach(function(btn) {
+				nativeButtons.forEach(function(btn) {
 					btn.style.display = 'none';
 				});
 			}
@@ -89,7 +94,8 @@
 		var display = widget.querySelector('.slp-amount-display');
 		var min = parseInt(widget.dataset.amountMin, 10) || 1;
 		var max = parseInt(widget.dataset.amountMax, 10) || 10000000;
-		var isUserInput = widget.dataset.amountMode === 'user_input';
+		var allowsUnpaid = widget.dataset.amountMode === 'user_input'
+			&& widget.dataset.allowUnpaidSubmission === '1';
 		var slpBtn = widget.querySelector('.slp-submit-btn');
 		var nativeBtn = form ? form.querySelector('.wpcf7-submit:not(.slp-submit-btn)') : null;
 
@@ -112,8 +118,8 @@
 				button.classList.toggle('is-selected', selected);
 				button.setAttribute('aria-pressed', selected ? 'true' : 'false');
 			});
-			// user_input: 有金額顯示付款按鈕，無金額顯示原生 submit
-			if (isUserInput && slpBtn && nativeBtn) {
+			// 只有明確允許一般送出的 user_input 表單，才在空白金額時切回原生 submit。
+			if (allowsUnpaid && slpBtn && nativeBtn) {
 				if (value > 0) {
 					slpBtn.style.display = '';
 					nativeBtn.style.display = 'none';

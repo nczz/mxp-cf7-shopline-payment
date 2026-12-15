@@ -19,6 +19,20 @@ final class MXP_SLP_Request_Builder {
 		return self::PAYMENT_METHOD_LABELS[ $method ] ?? $method;
 	}
 
+	public static function get_form_settings( int $form_id ): array {
+		$settings = self::normalize_settings( get_post_meta( $form_id, '_slp_payment_settings', true ) ?: [] );
+
+		/**
+		 * Filters the effective payment settings for one CF7 form.
+		 *
+		 * @param array $settings Normalized payment settings.
+		 * @param int   $form_id  Contact Form 7 form ID.
+		 */
+		$filtered = apply_filters( 'mxp_slp_form_settings', $settings, $form_id );
+
+		return is_array( $filtered ) ? self::normalize_settings( $filtered ) : $settings;
+	}
+
 	public static function build_session_request(
 		int $form_id,
 		array $posted_data,
@@ -26,7 +40,7 @@ final class MXP_SLP_Request_Builder {
 		string $return_url,
 		?int $amount_override = null
 	): array {
-		$settings = self::normalize_settings( get_post_meta( $form_id, '_slp_payment_settings', true ) ?: [] );
+		$settings = self::get_form_settings( $form_id );
 		$amount = null !== $amount_override ? $amount_override : self::resolve_amount( $posted_data, $settings )['amount'];
 		$amount_cents = $amount * 100;
 		$mapping = self::auto_detect_mapping( $form_id, $posted_data );
@@ -139,15 +153,21 @@ final class MXP_SLP_Request_Builder {
 
 	public static function normalize_settings( array $settings ): array {
 		$settings = wp_parse_args( $settings, [
-			'amount_mode'       => 'fixed',
-			'amount'            => 0,
-			'amount_min'        => 1,
-			'amount_max'        => 10000000,
-			'amount_field'      => '',
-			'suggested_amounts' => [],
-			'payment_methods'   => [ 'CreditCard' ],
-			'cc_installments'   => [ '0' ],
-			'simple_mode'       => false,
+			'enabled'                 => false,
+			'amount_mode'             => 'fixed',
+			'amount'                  => 0,
+			'amount_min'              => 1,
+			'amount_max'              => 10000000,
+			'amount_field'            => '',
+			'suggested_amounts'       => [],
+			'payment_methods'         => [ 'CreditCard' ],
+			'cc_installments'         => [ '0' ],
+			'simple_mode'             => false,
+			'button_text'             => '',
+			'allow_unpaid_submission' => false,
+			'unpaid_button_text'      => '',
+			'add_payment_summary'     => false,
+			'payment_subject_prefix'  => '',
 		] );
 
 		if ( ! in_array( $settings['amount_mode'], [ 'fixed', 'user_input', 'field_mapping' ], true ) ) {
@@ -172,6 +192,13 @@ final class MXP_SLP_Request_Builder {
 			array_map( 'absint', $suggested_amounts ),
 			fn( $amount ) => $amount >= $settings['amount_min'] && $amount <= $settings['amount_max']
 		) ) );
+		$settings['enabled'] = ! empty( $settings['enabled'] );
+		$settings['simple_mode'] = ! empty( $settings['simple_mode'] );
+		$settings['allow_unpaid_submission'] = ! empty( $settings['allow_unpaid_submission'] );
+		$settings['add_payment_summary'] = ! empty( $settings['add_payment_summary'] );
+		$settings['button_text'] = sanitize_text_field( (string) $settings['button_text'] );
+		$settings['unpaid_button_text'] = sanitize_text_field( (string) $settings['unpaid_button_text'] );
+		$settings['payment_subject_prefix'] = sanitize_text_field( (string) $settings['payment_subject_prefix'] );
 
 		if ( empty( $settings['suggested_amounts'] ) ) {
 			$settings['suggested_amounts'] = [
@@ -183,6 +210,45 @@ final class MXP_SLP_Request_Builder {
 		}
 
 		return $settings;
+	}
+
+	/**
+	 * Removes transport, anti-spam, and payment-control fields before order persistence.
+	 */
+	public static function prepare_stored_posted_data( array $posted_data, int $form_id ): array {
+		$stored_data = [];
+		$ephemeral_fields = [
+			'cf-turnstile-response',
+			'g-recaptcha-response',
+			'h-captcha-response',
+			'wpcloud_bb_session',
+			'mxp_hp_action',
+			'mxp_hp_token',
+			'mxp_hp_pow',
+		];
+
+		foreach ( $posted_data as $name => $value ) {
+			$name = (string) $name;
+			if (
+				str_starts_with( $name, '_wpcf7' )
+				|| str_starts_with( $name, '_slp_' )
+				|| in_array( $name, $ephemeral_fields, true )
+			) {
+				continue;
+			}
+			$stored_data[ $name ] = $value;
+		}
+
+		/**
+		 * Filters form data immediately before it is persisted with a payment order.
+		 *
+		 * @param array $stored_data Sanitized data that will be persisted.
+		 * @param array $posted_data Original CF7 submission data.
+		 * @param int   $form_id     Contact Form 7 form ID.
+		 */
+		$filtered = apply_filters( 'mxp_slp_stored_posted_data', $stored_data, $posted_data, $form_id );
+
+		return is_array( $filtered ) ? $filtered : $stored_data;
 	}
 
 	/**

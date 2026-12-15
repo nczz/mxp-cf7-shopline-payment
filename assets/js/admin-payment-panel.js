@@ -17,6 +17,9 @@
 			document.querySelectorAll('.slp-amount-suggested-row').forEach(function(row) {
 				row.style.display = mode === 'user_input' ? '' : 'none';
 			});
+			document.querySelectorAll('.slp-amount-unpaid-row').forEach(function(row) {
+				row.style.display = mode === 'user_input' ? '' : 'none';
+			});
 		}
 
 		function toggle() {

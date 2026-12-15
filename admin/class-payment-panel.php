@@ -146,6 +146,17 @@ final class MXP_SLP_Payment_Panel {
 						<p class="description"><?php esc_html_e( '顧客自填金額時顯示為快速選項，請用逗號分隔。超出範圍的金額會自動忽略。', 'mxp-cf7-slp' ); ?></p>
 					</td>
 				</tr>
+				<tr class="slp-amount-unpaid-row">
+					<th><?php esc_html_e( '允許不付款送出', 'mxp-cf7-slp' ); ?></th>
+					<td>
+						<label><input type="checkbox" name="slp_payment[allow_unpaid_submission]" value="1" <?php checked( $settings['allow_unpaid_submission'] ); ?>> <?php esc_html_e( '金額留空或填 0 時，改走一般 CF7 送出流程', 'mxp-cf7-slp' ); ?></label>
+						<p class="description"><?php esc_html_e( '僅適用「顧客自填金額」。預設關閉，避免付款表單被意外繞過。', 'mxp-cf7-slp' ); ?></p>
+					</td>
+				</tr>
+				<tr class="slp-amount-unpaid-row">
+					<th><?php esc_html_e( '不付款按鈕文字', 'mxp-cf7-slp' ); ?></th>
+					<td><input type="text" name="slp_payment[unpaid_button_text]" value="<?php echo esc_attr( $settings['unpaid_button_text'] ); ?>" class="regular-text" placeholder="<?php esc_attr_e( '傳送', 'mxp-cf7-slp' ); ?>"></td>
+				</tr>
 				<tr>
 					<th><?php esc_html_e( '付款方式', 'mxp-cf7-slp' ); ?></th>
 					<td>
@@ -188,6 +199,17 @@ final class MXP_SLP_Payment_Panel {
 				<tr>
 					<th><?php esc_html_e( '按鈕文字', 'mxp-cf7-slp' ); ?></th>
 					<td><input type="text" name="slp_payment[button_text]" value="<?php echo esc_attr( $settings['button_text'] ); ?>" class="regular-text" placeholder="<?php esc_attr_e( '前往付款', 'mxp-cf7-slp' ); ?>"></td>
+				</tr>
+				<tr>
+					<th><?php esc_html_e( '付款通知摘要', 'mxp-cf7-slp' ); ?></th>
+					<td>
+						<label><input type="checkbox" name="slp_payment[add_payment_summary]" value="1" <?php checked( $settings['add_payment_summary'] ); ?>> <?php esc_html_e( '在管理員通知前加入付款摘要', 'mxp-cf7-slp' ); ?></label>
+						<p class="description"><?php esc_html_e( '摘要包含訂單編號、金額、付款方式、交易編號與 Session ID。未啟用時完全沿用 CF7 郵件內容。', 'mxp-cf7-slp' ); ?></p>
+					</td>
+				</tr>
+				<tr>
+					<th><?php esc_html_e( '付款通知主旨前綴', 'mxp-cf7-slp' ); ?></th>
+					<td><input type="text" name="slp_payment[payment_subject_prefix]" value="<?php echo esc_attr( $settings['payment_subject_prefix'] ); ?>" class="regular-text" placeholder="<?php esc_attr_e( '付款成功', 'mxp-cf7-slp' ); ?>"></td>
 				</tr>
 			</table>
 		</fieldset>
@@ -232,18 +254,22 @@ final class MXP_SLP_Payment_Panel {
 		) ) );
 
 		$settings = [
-			'enabled'         => ! empty( $input['enabled'] ),
-			'amount_mode'     => $amount_mode,
-			'amount'          => MXP_SLP_Security::validate_amount( $amount ) ? $amount : 0,
-			'amount_min'      => $amount_min,
-			'amount_max'      => $amount_max,
-			'amount_field'    => preg_replace( '/[^A-Za-z0-9_-]/', '', (string) ( $input['amount_field'] ?? '' ) ),
-			'suggested_amounts' => $suggested_amounts,
-			'currency'        => 'TWD',
-			'payment_methods' => $payment_methods,
-			'cc_installments' => $cc_installments,
-			'simple_mode'     => ! empty( $input['simple_mode'] ),
-			'button_text'     => sanitize_text_field( $input['button_text'] ?? '' ),
+			'enabled'                 => ! empty( $input['enabled'] ),
+			'amount_mode'             => $amount_mode,
+			'amount'                  => MXP_SLP_Security::validate_amount( $amount ) ? $amount : 0,
+			'amount_min'              => $amount_min,
+			'amount_max'              => $amount_max,
+			'amount_field'            => preg_replace( '/[^A-Za-z0-9_-]/', '', (string) ( $input['amount_field'] ?? '' ) ),
+			'suggested_amounts'       => $suggested_amounts,
+			'currency'                => 'TWD',
+			'payment_methods'         => $payment_methods,
+			'cc_installments'         => $cc_installments,
+			'simple_mode'             => ! empty( $input['simple_mode'] ),
+			'button_text'             => sanitize_text_field( $input['button_text'] ?? '' ),
+			'allow_unpaid_submission' => ! empty( $input['allow_unpaid_submission'] ),
+			'unpaid_button_text'      => sanitize_text_field( $input['unpaid_button_text'] ?? '' ),
+			'add_payment_summary'     => ! empty( $input['add_payment_summary'] ),
+			'payment_subject_prefix'  => sanitize_text_field( $input['payment_subject_prefix'] ?? '' ),
 		];
 
 		update_post_meta( $contact_form->id(), '_slp_payment_settings', $settings );
@@ -251,18 +277,22 @@ final class MXP_SLP_Payment_Panel {
 
 	private function get_defaults(): array {
 		return [
-			'enabled'         => false,
-			'amount_mode'     => 'fixed',
-			'amount'          => 0,
-			'amount_min'      => 1,
-			'amount_max'      => 10000000,
-			'amount_field'    => '',
-			'suggested_amounts' => [ 300, 500, 1000 ],
-			'currency'        => 'TWD',
-			'payment_methods' => [ 'CreditCard' ],
-			'cc_installments' => [ '0' ],
-			'simple_mode'     => false,
-			'button_text'     => '',
+			'enabled'                 => false,
+			'amount_mode'             => 'fixed',
+			'amount'                  => 0,
+			'amount_min'              => 1,
+			'amount_max'              => 10000000,
+			'amount_field'            => '',
+			'suggested_amounts'       => [ 300, 500, 1000 ],
+			'currency'                => 'TWD',
+			'payment_methods'         => [ 'CreditCard' ],
+			'cc_installments'         => [ '0' ],
+			'simple_mode'             => false,
+			'button_text'             => '',
+			'allow_unpaid_submission' => false,
+			'unpaid_button_text'      => '',
+			'add_payment_summary'     => false,
+			'payment_subject_prefix'  => '',
 		];
 	}
 }

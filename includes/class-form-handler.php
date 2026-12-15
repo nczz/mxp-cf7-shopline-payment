@@ -14,8 +14,7 @@ function mxp_slp_handle_before_send_mail( $contact_form, &$abort, $submission ):
 	}
 
 	$form_id = $contact_form->id();
-	$settings = get_post_meta( $form_id, '_slp_payment_settings', true ) ?: [];
-	$settings = MXP_SLP_Request_Builder::normalize_settings( $settings );
+	$settings = MXP_SLP_Request_Builder::get_form_settings( $form_id );
 
 	if ( empty( $settings['enabled'] ) ) {
 		return;
@@ -24,8 +23,8 @@ function mxp_slp_handle_before_send_mail( $contact_form, &$abort, $submission ):
 	$posted_data = $submission->get_posted_data();
 	$amount_data = MXP_SLP_Request_Builder::resolve_amount( $posted_data, $settings );
 
-	// user_input 模式：金額為空或 0 時視為一般表單送出（不進付款流程）
-	if ( 'user_input' === $settings['amount_mode'] ) {
+	// 顧客自填金額只有在表單明確允許時，空白或 0 才走一般 CF7 送出流程。
+	if ( 'user_input' === $settings['amount_mode'] && $settings['allow_unpaid_submission'] ) {
 		$raw = $posted_data['slp_amount'] ?? ( $posted_data['_slp_amount'] ?? '' );
 		if ( '' === trim( (string) $raw ) || 0 === absint( $raw ) ) {
 			return;
@@ -85,7 +84,7 @@ function mxp_slp_handle_before_send_mail( $contact_form, &$abort, $submission ):
 		'session_id'    => '',
 		'reference_id'  => $token,
 		'form_id'       => $form_id,
-		'posted_data'   => $posted_data,
+		'posted_data'   => MXP_SLP_Request_Builder::prepare_stored_posted_data( $posted_data, $form_id ),
 		'amount'        => $amount,
 		'currency'      => 'TWD',
 		'status'        => 'CREATED',

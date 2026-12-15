@@ -79,34 +79,175 @@ $low_amount = MXP_SLP_Request_Builder::resolve_amount( [ 'slp_amount' => '99' ],
 ] );
 $assert( '' !== $low_amount['error'], 'amount below minimum fails validation' );
 
-$form = wpcf7_contact_form( 5 );
-if ( $form ) {
-	$original_settings = get_post_meta( 5, '_slp_payment_settings', true );
-	update_post_meta( 5, '_slp_payment_settings', [
-		'enabled'           => true,
-		'amount_mode'       => 'fixed',
-		'amount'            => 401,
-		'amount_min'        => 1,
-		'amount_max'        => 10000000,
-		'amount_field'      => '',
-		'suggested_amounts' => [],
-		'currency'          => 'TWD',
-		'payment_methods'   => [ 'CreditCard' ],
-		'cc_installments'   => [ '0', '3', '6' ],
-		'simple_mode'       => true,
-		'button_text'       => '',
-	] );
-	$GLOBALS['wpcf7_contact_form'] = $form;
-	$tag = new WPCF7_FormTag( [ 'type' => 'shopline_payment', 'name' => 'shopline_payment', 'raw_values' => [], 'values' => [] ] );
-	$payment_tag_html = mxp_slp_form_tag_handler( $tag );
-	unset( $GLOBALS['wpcf7_contact_form'] );
-	if ( false === $original_settings || '' === $original_settings ) {
-		delete_post_meta( 5, '_slp_payment_settings' );
-	} else {
-		update_post_meta( 5, '_slp_payment_settings', $original_settings );
-	}
-	$assert( false !== strpos( $payment_tag_html, 'data-sdk-amount="40100"' ), 'fixed amount SDK widget exposes amount in cents' );
-	$assert( false !== strpos( $payment_tag_html, 'data-cc-installments="[&quot;0&quot;,&quot;3&quot;,&quot;6&quot;]"' ), 'fixed amount SDK widget exposes credit-card installments' );
+$smoke_form = WPCF7_ContactForm::get_template( [
+	'title' => 'MXP SLP Smoke ' . wp_generate_uuid4(),
+] );
+$smoke_properties = $smoke_form->get_properties();
+$smoke_properties['form'] = '<label>Name [text your-name]</label>'
+	. '<label>Email [email your-email]</label>'
+	. '<label>Subject [text your-subject]</label>'
+	. '<label>Message [textarea your-message]</label>'
+	. '[shopline_payment][submit "Send"]';
+$smoke_properties['mail']['subject'] = 'Smoke [your-subject]';
+$smoke_properties['mail']['body'] = "Name: [your-name]\nEmail: [your-email]\nMessage: [your-message]";
+$smoke_properties['mail']['use_html'] = false;
+$smoke_properties['mail_2']['active'] = false;
+$smoke_form->set_properties( $smoke_properties );
+$smoke_form->save();
+$smoke_form_id = (int) $smoke_form->id();
+$assert( $smoke_form_id > 0, 'temporary CF7 form can be created for isolated smoke coverage' );
+
+$payment_settings = [
+	'enabled'                 => true,
+	'amount_mode'             => 'fixed',
+	'amount'                  => 401,
+	'amount_min'              => 1,
+	'amount_max'              => 10000000,
+	'amount_field'            => '',
+	'suggested_amounts'       => [ 300, 500 ],
+	'currency'                => 'TWD',
+	'payment_methods'         => [ 'CreditCard' ],
+	'cc_installments'         => [ '0', '3', '6' ],
+	'simple_mode'             => true,
+	'button_text'             => '',
+	'allow_unpaid_submission' => false,
+	'unpaid_button_text'      => '',
+	'add_payment_summary'     => false,
+	'payment_subject_prefix'  => '',
+];
+update_post_meta( $smoke_form_id, '_slp_payment_settings', $payment_settings );
+
+$GLOBALS['wpcf7_contact_form'] = $smoke_form;
+$tag = new WPCF7_FormTag( [ 'type' => 'shopline_payment', 'name' => 'shopline_payment', 'raw_values' => [], 'values' => [] ] );
+$fixed_payment_tag_html = mxp_slp_form_tag_handler( $tag );
+unset( $GLOBALS['wpcf7_contact_form'] );
+$assert( str_contains( $fixed_payment_tag_html, 'data-sdk-amount="40100"' ), 'fixed amount SDK widget exposes amount in cents' );
+$assert( str_contains( $fixed_payment_tag_html, 'data-cc-installments="[&quot;0&quot;,&quot;3&quot;,&quot;6&quot;]"' ), 'payment widget exposes credit-card installments' );
+
+$payment_settings['amount_mode'] = 'user_input';
+$payment_settings['amount'] = 0;
+update_post_meta( $smoke_form_id, '_slp_payment_settings', $payment_settings );
+
+$GLOBALS['wpcf7_contact_form'] = $smoke_form;
+$payment_tag_html = mxp_slp_form_tag_handler( $tag );
+unset( $GLOBALS['wpcf7_contact_form'] );
+$assert( str_contains( $payment_tag_html, 'data-allow-unpaid-submission="0"' ), 'new user-input forms require payment by default' );
+$assert( str_contains( $payment_tag_html, 'name="slp_amount"' ) && str_contains( $payment_tag_html, ' required' ), 'payment-only amount input is required' );
+$assert( str_contains( $payment_tag_html, 'data-cc-installments="[&quot;0&quot;,&quot;3&quot;,&quot;6&quot;]"' ), 'user-input widget preserves credit-card installments' );
+
+$payment_settings['allow_unpaid_submission'] = true;
+$payment_settings['unpaid_button_text'] = 'Contact first';
+$payment_settings['add_payment_summary'] = true;
+$payment_settings['payment_subject_prefix'] = 'Payment received';
+update_post_meta( $smoke_form_id, '_slp_payment_settings', $payment_settings );
+$GLOBALS['wpcf7_contact_form'] = $smoke_form;
+$optional_payment_tag_html = mxp_slp_form_tag_handler( $tag );
+unset( $GLOBALS['wpcf7_contact_form'] );
+$assert( str_contains( $optional_payment_tag_html, 'data-allow-unpaid-submission="1"' ), 'optional payment is enabled only by explicit per-form setting' );
+$assert( str_contains( $optional_payment_tag_html, 'data-unpaid-button-text="Contact first"' ), 'optional-payment native button label is configurable' );
+$assert( ! preg_match( '/name="slp_amount"[^>]* required/', $optional_payment_tag_html ), 'optional-payment amount input is not required' );
+
+$stored_data = MXP_SLP_Request_Builder::prepare_stored_posted_data( [
+	'your-email'            => 'buyer@example.com',
+	'_wpcf7'                => (string) $smoke_form_id,
+	'_slp_form_payment'     => '1',
+	'cf-turnstile-response' => 'temporary-token',
+	'mxp_hp_pow'            => 'proof',
+], $smoke_form_id );
+$assert( [ 'your-email' => 'buyer@example.com' ] === $stored_data, 'order persistence removes transport and anti-spam fields' );
+
+$storage_filter = static function( array $data ): array {
+	unset( $data['site-decoy'] );
+	return $data;
+};
+add_filter( 'mxp_slp_stored_posted_data', $storage_filter );
+$site_filtered_data = MXP_SLP_Request_Builder::prepare_stored_posted_data( [
+	'your-email' => 'buyer@example.com',
+	'site-decoy' => 'bot@example.com',
+], $smoke_form_id );
+remove_filter( 'mxp_slp_stored_posted_data', $storage_filter );
+$assert( ! isset( $site_filtered_data['site-decoy'] ), 'site code can minimize additional stored fields through the public filter' );
+
+$base_mail = [
+	'subject'  => 'Original subject',
+	'body'     => 'Original body',
+	'use_html' => false,
+];
+$plain_mail = MXP_SLP_Mail_Handler::prepare_admin_mail(
+	$base_mail,
+	0,
+	$smoke_form_id,
+	[ 'add_payment_summary' => false ],
+	[]
+);
+$assert( $base_mail === $plain_mail, 'payment summary is opt-in and leaves existing CF7 mail unchanged by default' );
+
+$html_summary_mail = MXP_SLP_Mail_Handler::prepare_admin_mail(
+	[
+		'subject'  => 'Original subject',
+		'body'     => '<p>Original body</p>',
+		'use_html' => true,
+	],
+	0,
+	$smoke_form_id,
+	[
+		'add_payment_summary'    => true,
+		'payment_subject_prefix' => 'Payment received',
+	],
+	[]
+);
+$assert( str_contains( $html_summary_mail['body'], '<table role="presentation"' ), 'HTML payment summaries use structured email-safe markup' );
+$assert( str_contains( $html_summary_mail['body'], '[_slp_trade_order_id]' ), 'HTML payment summaries include transaction mail tags' );
+
+$mail_token = MXP_SLP_Security::generate_order_token();
+$mail_order_id = MXP_SLP_Order::create( [
+	'token'          => $mail_token,
+	'session_id'     => 'smoke-mail-session',
+	'reference_id'   => $mail_token,
+	'form_id'        => $smoke_form_id,
+	'posted_data'    => [
+		'your-name'    => '付款測試',
+		'your-email'   => 'buyer@example.com',
+		'your-subject' => '顧問需求',
+		'your-message' => '測試付款通知',
+	],
+	'amount'         => 401,
+	'currency'       => 'TWD',
+	'status'         => 'SUCCEEDED',
+	'payment_method' => 'CreditCard',
+	'trade_order_id' => 'smoke-mail-trade',
+	'mail_sent'      => false,
+	'retry_count'    => 0,
+	'referer_url'    => home_url( '/' ),
+] );
+if ( is_int( $mail_order_id ) && $mail_order_id > 0 ) {
+	$captured_mail = null;
+	$intercept_mail = static function( $return, array $attributes ) use ( &$captured_mail ) {
+		$captured_mail ??= $attributes;
+		return true;
+	};
+	$site_mail_filter = static function( array $mail ): array {
+		$mail['body'] .= "\nSite hook marker";
+		return $mail;
+	};
+	add_filter( 'pre_wp_mail', $intercept_mail, 10, 2 );
+	add_filter( 'mxp_slp_admin_mail', $site_mail_filter );
+	$mail_sent = MXP_SLP_Mail_Handler::send_payment_confirmation( $mail_token );
+	remove_filter( 'mxp_slp_admin_mail', $site_mail_filter );
+	remove_filter( 'pre_wp_mail', $intercept_mail, 10 );
+
+	$captured_subject = (string) ( $captured_mail['subject'] ?? '' );
+	$captured_message = (string) ( $captured_mail['message'] ?? '' );
+	$assert( $mail_sent, 'paid order notification is sent through the configured CF7 mail' );
+	$assert( str_contains( $captured_subject, '[Payment received]' ), 'configured paid-notification subject prefix is applied' );
+	$assert( str_contains( $captured_subject, get_the_title( $mail_order_id ) ), 'paid order notification subject contains the order number' );
+	$assert( str_contains( $captured_message, 'NT$ 401' ), 'paid order notification contains the payment amount' );
+	$assert( str_contains( $captured_message, '信用卡' ), 'paid order notification contains the payment method' );
+	$assert( str_contains( $captured_message, 'smoke-mail-trade' ), 'paid order notification contains the trade order ID' );
+	$assert( str_contains( $captured_message, 'Site hook marker' ), 'site code can customize the administrator mail through the public filter' );
+	wp_delete_post( $mail_order_id, true );
+} else {
+	$assert( false, 'paid order notification test order can be created' );
 }
 
 $normalized_installments = MXP_SLP_Request_Builder::normalize_settings( [
@@ -135,34 +276,13 @@ $assert( ! array_key_exists( 'default_payment_methods', $sanitized_settings ), '
 $assert( true === $sanitized_settings['_migrated_live_keys'], 'credential migration marker survives settings saves' );
 
 require_once WP_PLUGIN_DIR . '/mxp-cf7-shopline-payment/admin/class-payment-panel.php';
-$form = wpcf7_contact_form( 5 );
-if ( $form ) {
-	$original_settings = get_post_meta( 5, '_slp_payment_settings', true );
-	update_post_meta( 5, '_slp_payment_settings', [
-		'enabled'           => true,
-		'amount_mode'       => 'fixed',
-		'amount'            => 401,
-		'amount_min'        => 1,
-		'amount_max'        => 10000000,
-		'amount_field'      => '',
-		'suggested_amounts' => [],
-		'currency'          => 'TWD',
-		'payment_methods'   => [ 'CreditCard' ],
-		'cc_installments'   => [ '3', '6' ],
-		'simple_mode'       => true,
-		'button_text'       => '',
-	] );
-	ob_start();
-	MXP_SLP_Payment_Panel::get_instance()->render_panel( $form );
-	$payment_panel_html = ob_get_clean();
-	if ( false === $original_settings || '' === $original_settings ) {
-		delete_post_meta( 5, '_slp_payment_settings' );
-	} else {
-		update_post_meta( 5, '_slp_payment_settings', $original_settings );
-	}
-	$assert( false !== strpos( $payment_panel_html, 'value="3"  checked' ), 'payment panel restores checked 3-installment option' );
-	$assert( false !== strpos( $payment_panel_html, 'value="6"  checked' ), 'payment panel restores checked 6-installment option' );
-}
+ob_start();
+MXP_SLP_Payment_Panel::get_instance()->render_panel( $smoke_form );
+$payment_panel_html = ob_get_clean();
+$assert( false !== strpos( $payment_panel_html, 'value="3"  checked' ), 'payment panel restores checked 3-installment option' );
+$assert( false !== strpos( $payment_panel_html, 'value="6"  checked' ), 'payment panel restores checked 6-installment option' );
+$assert( str_contains( $payment_panel_html, 'name="slp_payment[allow_unpaid_submission]"' ), 'payment panel exposes explicit optional-payment capability' );
+$assert( str_contains( $payment_panel_html, 'name="slp_payment[add_payment_summary]"' ), 'payment panel exposes opt-in mail summary setting' );
 
 $api = MXP_SLP_API::get_instance();
 $assert( is_bool( $api->has_credentials() ), 'credential readiness check returns a boolean' );
@@ -213,6 +333,10 @@ $old_event_key = '_slp_evt_' . substr( md5( 'old-smoke-event' ), 0, 16 );
 update_option( $old_event_key, time() - ( 91 * DAY_IN_SECONDS ), false );
 MXP_SLP_Loader::get_instance()->cleanup_expired_orders();
 $assert( false === get_option( $old_event_key, false ), 'cleanup removes old webhook event dedupe records' );
+
+if ( $smoke_form_id > 0 ) {
+	wp_delete_post( $smoke_form_id, true );
+}
 
 if ( $failures ) {
 	foreach ( $failures as $failure ) {
